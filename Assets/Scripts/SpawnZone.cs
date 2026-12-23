@@ -11,7 +11,7 @@ public sealed class SpawnZone
     public Rect Area { get; private set; }
     public BoxCollider Floor { get; private set; }
 
-    public void Scan(ARPlane floor, ARPlaneManager planes, ARRaycastManager rays, float margin)
+    public void Scan(ARPlane floor, ARPlaneManager planes, ARRaycastManager rays, AROcclusionManager depth, float margin)
     {
         obstacles.Clear();
         foreach (var plane in planes.trackables)
@@ -28,7 +28,7 @@ public sealed class SpawnZone
             AddObstacle(bounds, margin);
         }
 
-        if (!Camera.main.TryGetComponent(out AROcclusionManager depth) || !depth.TryGetEnvironmentDepthTexture(out _)) return;
+        if (!depth.TryGetEnvironmentDepthTexture(out _)) return;
         for (int x = 1; x < 10; x++)
         for (int y = 1; y < 12; y++)
         {

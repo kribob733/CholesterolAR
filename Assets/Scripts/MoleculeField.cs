@@ -7,12 +7,13 @@ public sealed class MoleculeField : MonoBehaviour
 {
     [Header("Камера и отслеживание")]
     public Camera arCamera;
+    public AROcclusionManager depth;
     public ARPlaneManager planes;
     public ARRaycastManager raycasts;
     public ARAnchorManager anchors;
 
     [Header("Клетки")]
-    public GameObject enemyPrefab;
+    public Renderer enemyPrefab;
     [Range(1, 8)] public int count = 5;
     [Range(0.1f, 0.5f)] public float diameter = 0.30f;
     [Range(0, 20)] public float swayDegrees = 7;
@@ -40,7 +41,7 @@ public sealed class MoleculeField : MonoBehaviour
     };
     readonly List<ARRaycastHit> screenHits = new();
     readonly List<Vector3> occupied = new();
-    readonly List<GameObject> molecules = new();
+    readonly List<Renderer> molecules = new();
     readonly Plane[] cameraPlanes = new Plane[6];
     readonly SpawnZone zone = new();
     ARAnchor anchor;
@@ -89,7 +90,7 @@ public sealed class MoleculeField : MonoBehaviour
             PlacementMarker = null;
             AnchorShifted = false;
         }
-        group.SetActive(visible);
+        if (group.activeSelf != visible) group.SetActive(visible);
         if (tracking && !shown && now >= confirmBefore)
         {
             Clear();
@@ -99,7 +100,6 @@ public sealed class MoleculeField : MonoBehaviour
 
     public void TrySpawn(int alreadyHit)
     {
-        if (Placed) return;
         if (occupied.Count > 0) Clear();
         if (PlacementMarker.HasValue || Time.unscaledTime < nextScan) return;
         nextScan = Time.unscaledTime + 0.5f;
@@ -142,7 +142,7 @@ public sealed class MoleculeField : MonoBehaviour
             return;
         }
 
-        zone.Scan(PreviewPlane, planes, raycasts, clearance);
+        zone.Scan(PreviewPlane, planes, raycasts, depth, clearance);
         float side = count > 5 ? diameter * 3.6f : diameter * 3.1f;
         Vector2 size = new Vector2(side * widthRatio, side);
         if (!zone.TryFit(PreviewPlane, point, size, out Rect area) &&
@@ -203,7 +203,7 @@ public sealed class MoleculeField : MonoBehaviour
         while (PreviewPlane && PreviewPlane.subsumedBy)
             PreviewPlane = PreviewPlane.subsumedBy;
         if (!PreviewPlane) return true;
-        zone.Scan(PreviewPlane, planes, raycasts, clearance);
+        zone.Scan(PreviewPlane, planes, raycasts, depth, clearance);
         if (zone.StillFree(PreviewPlane.transform)) return true;
         Clear();
         ScanStatus = "В зоне препятствие. Наведите камеру на свободное место";
@@ -213,7 +213,7 @@ public sealed class MoleculeField : MonoBehaviour
     void LateUpdate()
     {
         UpdateVisibility();
-        if (!Visible) StopMoving();
+        if (Moving && !Visible) StopMoving();
         if (!falling) return;
         dropTime -= Time.deltaTime;
         if (dropTime <= 0 || falling.IsSleeping()) StopMoving();
@@ -221,7 +221,7 @@ public sealed class MoleculeField : MonoBehaviour
 
     public void Pick(Vector2 screen)
     {
-        if (!Moving) dragged = molecules.IndexOf(FindCell(screen));
+        dragged = molecules.IndexOf(FindCell(screen));
     }
 
     public void Drag(Vector2 screen)
@@ -258,16 +258,15 @@ public sealed class MoleculeField : MonoBehaviour
         falling = null;
     }
 
-    public void MoveCells(float seconds)
+    void MoveCells(float seconds)
     {
         waveTime += seconds;
         for (int i = 0; i < molecules.Count; i++)
         {
-            if (pair.IsResting(molecules[i])) continue;
+            if (!molecules[i].gameObject.activeSelf || pair.IsResting(molecules[i])) continue;
             float angle = Mathf.Sin(waveTime * 2 + i) * swayDegrees;
             molecules[i].transform.localRotation = Quaternion.Euler(0, angle, angle * 0.5f);
         }
-        if (pair.HitsLeft > 0) GeometryUtility.CalculateFrustumPlanes(arCamera, cameraPlanes);
         pair.Move(molecules, seconds, cameraPlanes);
         pair.TickRest(seconds);
     }
@@ -286,31 +285,31 @@ public sealed class MoleculeField : MonoBehaviour
         if (rebind) pair.Rebind(molecules);
     }
 
-    public Vector2 OffscreenDirection()
+    public Vector2 UpdateCells(float seconds, bool playing)
     {
-        if (!Visible) return Vector2.zero;
         GeometryUtility.CalculateFrustumPlanes(arCamera, cameraPlanes);
+        if (playing) MoveCells(seconds);
         foreach (var cell in molecules)
         {
-            if (!cell.activeSelf) continue;
-            if (GeometryUtility.TestPlanesAABB(cameraPlanes, cell.GetComponent<Renderer>().bounds)) continue;
+            if (!cell.gameObject.activeSelf) continue;
+            if (GeometryUtility.TestPlanesAABB(cameraPlanes, cell.bounds)) continue;
             Vector2 direction = arCamera.transform.InverseTransformPoint(cell.transform.position);
             return direction == Vector2.zero ? Vector2.right : direction;
         }
         return Vector2.zero;
     }
 
-    GameObject FindCell(Vector2 screenPoint)
+    Renderer FindCell(Vector2 screenPoint)
     {
         Rect view = arCamera.pixelRect;
         if (!Visible || !view.Contains(screenPoint)) return null;
 
-        GameObject nearest = null;
+        Renderer nearest = null;
         float nearestDistance = float.PositiveInfinity;
         float minimumRadius = Mathf.Max(18f, Mathf.Min(view.width, view.height) * 0.03f);
         foreach (var molecule in molecules)
         {
-            if (!molecule.activeSelf) continue;
+            if (!molecule.gameObject.activeSelf) continue;
             Vector3 center = molecule.transform.position;
             Vector3 screen = arCamera.WorldToScreenPoint(center);
             if (screen.z <= arCamera.nearClipPlane || screen.z >= arCamera.farClipPlane)
@@ -334,7 +333,7 @@ public sealed class MoleculeField : MonoBehaviour
     public bool Hit(Vector2 screenPoint, Vegetable item, out bool destroyed, out bool outside)
     {
         destroyed = outside = false;
-        GameObject cell = FindCell(screenPoint);
+        Renderer cell = FindCell(screenPoint);
         if (!cell) return false;
         outside = !item.InRange(arCamera.transform.position, cell.transform.position);
         if (outside) return false;
@@ -347,7 +346,7 @@ public sealed class MoleculeField : MonoBehaviour
         if (broccoli) return false;
         pair.BeforeRemoval(cell);
         molecules.Remove(cell);
-        Destroy(cell);
+        Destroy(cell.gameObject);
         destroyed = true;
         return true;
     }

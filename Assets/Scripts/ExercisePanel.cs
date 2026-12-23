@@ -9,31 +9,32 @@ public class ExercisePanel : MonoBehaviour
     public CholesterolRound round;
     public Text title, task, score, wait, nextLabel, result;
     public GameObject done;
+    [Tooltip("Единицы в порядке упражнений. Оставьте пустым для повторений.")]
+    public string[] units;
     public int delay = 3;
     [Range(1, 100)] public int passPercent = 95;
     [Min(1)] public int perfectReps = 3, normalReps = 10, extraReps = 15;
     int level;
     bool passed;
 
-    public Button replace { get; set; }
+    public Button replace;
+    public string levelsLabel, continueLabel, retryLabel;
     public int Selected { get; private set; }
     int repetitions;
+    readonly List<int> choices = new();
 
     public string Description(int index)
     {
-        string name = menu.options.exercises[index].name;
-        if (index == 4) return $"{name} — {repetitions} с";
-        if (index == 5) return $"{name} — {repetitions} м";
-        return $"{name} × {repetitions}";
+        string name = menu.options.exerciseNames[index].text;
+        return string.IsNullOrEmpty(units[index]) ? $"{name} x {repetitions}" : $"{name} - {repetitions} {units[index]}";
     }
 
     public void Pick(int index)
     {
-        if (!menu.options.exercises[index].isOn) return;
         StopAllCoroutines();
         Selected = index;
-        task.text = $"Ваше задание —\n{Description(index)}";
-        replace.interactable = menu.options.SelectionCount > 1;
+        task.text = $"Ваше задание -\n{Description(index)}";
+        replace.interactable = choices.Count > 1;
         StartCoroutine(Countdown());
     }
 
@@ -44,20 +45,23 @@ public class ExercisePanel : MonoBehaviour
         int percent = hits * 100 / goal;
         passed = percent >= passPercent;
         title.text = passed ? "Цель выполнена!" : "Время вышло";
-        score.text = $"Уровень {level}   •   {hits} из {goal}   •   {percent}%";
+        score.text = $"Уровень {level}, {hits} из {goal} ({percent}%)";
         repetitions = percent == 100 ? perfectReps : percent >= 60 ? normalReps : extraReps;
-        var choices = new List<int>();
+        choices.Clear();
         for (int i = 0; i < menu.options.exercises.Length; i++)
             if (menu.options.exercises[i].isOn) choices.Add(i);
         if (choices.Count == 0)
         {
-            if (round.DeveloperRound) ShowResult();
+            if (round.DeveloperRound) Confirm();
             else menu.RequireSelection(false);
             return;
         }
         menu.Show(menu.task);
-        done.SetActive(false);
-        if (percent < 60) menu.Choices.Select(false);
+        if (percent < 60)
+        {
+            done.SetActive(false);
+            menu.Choices.Select(false);
+        }
         else Pick(choices[Random.Range(0, choices.Count)]);
     }
 
@@ -75,17 +79,9 @@ public class ExercisePanel : MonoBehaviour
 
     public void Confirm()
     {
-        if (!done.activeInHierarchy) return;
-        ShowResult();
-    }
-
-    void ShowResult()
-    {
         bool award = passed && !round.DeveloperRound;
         result.text = (passed ? $"Уровень {level} пройден!" : "Попробуйте ещё раз") + "\n" + score.text;
-        if (BackToLevels()) nextLabel.text = "Уровни";
-        else if (passed) nextLabel.text = "Продолжить";
-        else nextLabel.text = "Повторить";
+        nextLabel.text = BackToLevels() ? levelsLabel : passed ? continueLabel : retryLabel;
         menu.Show(menu.result);
         if (passed) menu.sounds.Play(menu.sounds.levelComplete);
         if (!award) return;

@@ -7,9 +7,9 @@ public class CellPair
     [Min(1)] public float mergeSeconds = 4;
     [Range(1, 2)] public float mergedSize = 1.65f;
     [Range(1, 2)] public float damagedSize = 1.4f;
-    readonly List<GameObject> members = new();
+    readonly List<Renderer> members = new();
     readonly List<Vector3> origins = new();
-    GameObject first, second;
+    Renderer first, second;
     Vector3 startA, startB;
     float elapsed, size, freeze;
     bool finished;
@@ -25,9 +25,9 @@ public class CellPair
     public int Count => HitsLeft > 0 ? members.Count : 0;
     public bool HasMerged => finished || Count > 0;
     public static int Capacity(int level) => level <= 2 ? 1 : level < 11 ? 2 : level < 13 ? 3 : level < 15 ? 4 : 5;
-    public bool IsResting(GameObject cell) => freeze > 0 && members.Contains(cell);
+    public bool IsResting(Renderer cell) => freeze > 0 && members.Contains(cell);
     public void TickRest(float seconds) => freeze = Mathf.Max(0, freeze - seconds);
-    public bool IsLarge(GameObject cell) => HitsLeft > 0 && cell == first;
+    public bool IsLarge(Renderer cell) => HitsLeft > 0 && cell == first;
 
     public void Reset()
     {
@@ -39,13 +39,13 @@ public class CellPair
         HitsLeft = 0;
     }
 
-    void FindClosest(List<GameObject> cells)
+    void FindClosest(List<Renderer> cells)
     {
         float shortest = float.MaxValue;
         for (int i = 0; i < cells.Count; i++)
         for (int j = i + 1; j < cells.Count; j++)
         {
-            float distance = Vector3.Distance(cells[i].transform.position, cells[j].transform.position);
+            float distance = (cells[i].transform.position - cells[j].transform.position).sqrMagnitude;
             if (distance >= shortest) continue;
             shortest = distance;
             first = cells[i];
@@ -57,13 +57,13 @@ public class CellPair
         elapsed = 0;
     }
 
-    public void Move(List<GameObject> cells, float seconds, Plane[] view = null)
+    public void Move(List<Renderer> cells, float seconds, Plane[] view)
     {
         if (Limit < 2 || finished || cells.Count < 2) return;
         if (HitsLeft > 0)
         {
             if (Count >= Limit || Count == cells.Count) return;
-            if (view != null && !GeometryUtility.TestPlanesAABB(view, first.GetComponent<Renderer>().bounds)) return;
+            if (!GeometryUtility.TestPlanesAABB(view, first.bounds)) return;
             if (!second)
             {
                 float best = float.MaxValue;
@@ -92,7 +92,8 @@ public class CellPair
         Vector3 middle = (startA + startB) / 2;
         first.transform.localPosition = Vector3.Lerp(startA, middle, elapsed / ApproachTime);
         second.transform.localPosition = Vector3.Lerp(startB, middle, elapsed / ApproachTime);
-        if (Vector3.Distance(first.transform.localPosition, second.transform.localPosition) > size * 0.8f) return;
+        float threshold = size * 0.8f;
+        if ((first.transform.localPosition - second.transform.localPosition).sqrMagnitude > threshold * threshold) return;
         first.transform.localPosition = middle;
         members.Add(first);
         origins.Add(startA);
@@ -104,7 +105,7 @@ public class CellPair
     {
         members.Add(second);
         origins.Add(startB);
-        second.SetActive(false);
+        second.gameObject.SetActive(false);
         second = null;
         if (members.Count <= 4) HitsLeft++;
         Resize();
@@ -123,7 +124,6 @@ public class CellPair
 
     public void Hit(bool broccoli)
     {
-        if (HitsLeft <= 0) return;
         HitsLeft = broccoli ? 0 : HitsLeft - 1;
         if (HitsLeft > 0) { Resize(); return; }
         if (second) second.transform.localPosition = startB;
@@ -132,13 +132,13 @@ public class CellPair
         for (int i = 0; i < members.Count; i++)
         {
             members[i].transform.localPosition = origins[i];
-            members[i].SetActive(true);
+            members[i].gameObject.SetActive(true);
         }
         finished = true;
         freeze = 1;
     }
 
-    public void BeforeRemoval(GameObject cell)
+    public void BeforeRemoval(Renderer cell)
     {
         if (finished || (cell != first && cell != second)) return;
         if (HitsLeft == 0)
@@ -151,7 +151,7 @@ public class CellPair
     }
 
     // Only the remaining targets are recreated after a lost anchor.
-    public void Rebind(List<GameObject> cells)
+    public void Rebind(List<Renderer> cells)
     {
         int count = Count, hits = HitsLeft;
         bool split = finished;
@@ -172,7 +172,7 @@ public class CellPair
             {
                 members.Add(cells[i]);
                 origins.Add(cells[i].transform.localPosition);
-                if (i > 0) cells[i].SetActive(false);
+                if (i > 0) cells[i].gameObject.SetActive(false);
             }
             first.transform.localPosition = (origins[0] + origins[1]) / 2;
             HitsLeft = hits;

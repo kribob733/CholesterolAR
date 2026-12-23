@@ -12,17 +12,16 @@ public class CholesterolRound : MonoBehaviour
     public VegetableBar bar;
     public GameObject intro, resumeButton, vegetables;
     public Text goal, clock, counter, hint;
+    public GameObject hintPanel;
     public RectTransform marker, warning;
     public Button startButton;
-    [Header("Время в секундах")]
     public const int LevelCount = 16;
     public static int Waves(int number) => number <= 5 ? number + 1 : Mathf.Max(6, number - 4);
     public static int Seconds(int number) => 50 - 2 * Mathf.Clamp(number - 5, 0, 5);
-    int roundSeconds;
+    int displayedSeconds;
     public bool developerTimer = true;
     public bool Timed { get; private set; }
     [Min(0)] public float introSeconds = 3;
-    public Text[] levelDetails;
     int level, score, target;
     float remaining, introLeft, retryAt;
     enum RoundState { Preparing, Playing, Finished }
@@ -36,29 +35,23 @@ public class CholesterolRound : MonoBehaviour
         rewards.Record(score == target, merged, broccoliAvailable, usedBroccoli, remaining);
     public bool Playing => state == RoundState.Playing && Ready;
 
-    void Start()
-    {
-        resumeButton.SetActive(false);
-        menu.ConfigureLevels(this);
-    }
-
     public void Play(int number)
     {
         if (number < 1 || number > LevelCount) return;
-        if (!menu.options.developer.isOn && number > menu.options.OpenLevel) return;
-        if (!menu.RequireSelection(menu.options.developer.isOn)) return;
+        bool developer = menu.options.developer.isOn;
+        if (!developer && number > menu.options.OpenLevel) return;
+        if (!menu.RequireSelection(developer)) return;
         level = number;
-        DeveloperRound = menu.options.developer.isOn;
+        DeveloperRound = developer;
         resumeButton.SetActive(false);
         target = Waves(level) * field.count;
-        roundSeconds = Seconds(level);
         Timed = !DeveloperRound || developerTimer;
         menu.SelectPage(level);
         menu.Show(menu.game);
-        string limit = Timed ? $"за {roundSeconds} с" : "без ограничения времени";
-        goal.text = $"Уровень {level}\nУничтожьте все клетки {limit}\nВсего клеток — {target}";
+        string limit = Timed ? $"за {Seconds(level)} с" : "без ограничения времени";
+        goal.text = $"Уровень {level}\nУничтожьте все клетки {limit}\nВсего клеток - {target}";
         introLeft = introSeconds;
-        intro.SetActive(true);
+        intro.SetActive(introLeft > 0);
         ResetField();
     }
 
@@ -72,10 +65,12 @@ public class CholesterolRound : MonoBehaviour
         field.pair.Configure(level);
         vegetables.SetActive(false);
         bar.ResetBar(menu.options);
-        remaining = roundSeconds;
+        remaining = Seconds(level);
+        UpdateClock((int)remaining);
         score = 0;
+        counter.text = $"0/{target}";
         retryAt = Time.time + 15;
-        UpdateHud();
+        UpdateHud(false, Vector2.zero);
     }
 
     public void Begin()
@@ -109,60 +104,75 @@ public class CholesterolRound : MonoBehaviour
 
     void OnApplicationPause(bool paused)
     {
-        if (paused && menu && menu.game.activeSelf) Pause();
+        if (paused && menu.game.activeSelf) Pause();
     }
 
     void Update()
     {
         if (!menu.game.activeSelf || state == RoundState.Finished) return;
-        field.TrySpawn(score % field.count);
+        if (!field.Placed) field.TrySpawn(score % field.count);
         if (!field.Placed && !field.PreviewPlane && Time.time >= retryAt && session.subsystem != null)
         {
             session.Reset();
             retryAt = float.PositiveInfinity;
         }
-        introLeft -= Time.deltaTime;
-        intro.SetActive(introLeft > 0);
-        if (Playing)
+        if (intro.activeSelf)
         {
-            if (Timed) remaining -= Time.deltaTime;
-            bar.Tick(Time.deltaTime);
-            field.MoveCells(Time.deltaTime);
-            merged |= field.pair.HasMerged;
+            introLeft -= Time.deltaTime;
+            if (introLeft > 0) return;
+            intro.SetActive(false);
         }
-        if (remaining <= 0) Finish();
-        else UpdateHud();
+
+        bool ready = Ready;
+        bool playing = ready && state == RoundState.Playing;
+        Vector2 direction = ready ? field.UpdateCells(Time.deltaTime, playing) : Vector2.zero;
+        if (playing)
+        {
+            merged |= field.pair.HasMerged;
+            bar.Tick(Time.deltaTime);
+            if (Timed) remaining -= Time.deltaTime;
+            if (remaining <= 0) { Finish(); return; }
+            if (remaining <= displayedSeconds - 1) UpdateClock(Mathf.CeilToInt(remaining));
+        }
+        UpdateHud(ready, direction);
     }
 
-    void UpdateHud()
+    void UpdateClock(int seconds)
     {
-        int seconds = Mathf.Max(0, Mathf.CeilToInt(remaining));
-        clock.text = Timed ? $"{seconds / 60:00}:{seconds % 60:00}" : "—";
-        counter.text = $"{score}/{target}";
-        if (CanArrange) hint.text = "Перетащите клетку по зоне или нажмите «Начать»";
-        else if (Playing) hint.text = bar.Hint();
-        else hint.text = ScanHint();
-        startButton.gameObject.SetActive(CanArrange);
-        startButton.interactable = !field.Moving;
-        ShowWarning();
-        hint.transform.parent.gameObject.SetActive(!intro.activeSelf && hint.text.Length > 0);
-        marker.gameObject.SetActive(!intro.activeSelf && !field.Visible && field.PlacementMarker.HasValue);
-        if (marker.gameObject.activeSelf)
-            marker.position = Camera.main.WorldToScreenPoint(field.PlacementMarker.Value);
+        displayedSeconds = seconds;
+        clock.text = Timed ? $"{seconds / 60:00}:{seconds % 60:00}" : "-";
     }
 
-    void ShowWarning()
+    static void SetVisible(GameObject item, bool visible)
     {
-        Vector2 direction = Vector2.zero;
-        if (Ready) direction = field.OffscreenDirection();
-        warning.gameObject.SetActive(direction != Vector2.zero);
+        if (item.activeSelf != visible) item.SetActive(visible);
+    }
+
+    void UpdateHud(bool ready, Vector2 direction)
+    {
+        bool arrange = ready && state == RoundState.Preparing;
+        string message = !ready ? ScanHint() : arrange
+            ? "Перетащите клетку по зоне или нажмите \"Начать\"" : bar.Hint();
+        if (hint.text != message) hint.text = message;
+        SetVisible(startButton.gameObject, arrange);
+        if (arrange) startButton.interactable = !field.Moving;
+        ShowWarning(direction);
+        SetVisible(hintPanel, !intro.activeSelf && message.Length > 0);
+        bool showMarker = !intro.activeSelf && !field.Visible && field.PlacementMarker.HasValue;
+        SetVisible(marker.gameObject, showMarker);
+        if (showMarker) marker.position = field.arCamera.WorldToScreenPoint(field.PlacementMarker.Value);
+    }
+
+    void ShowWarning(Vector2 direction)
+    {
+        SetVisible(warning.gameObject, direction != Vector2.zero);
         if (direction == Vector2.zero) return;
         Vector2 limit = menu.safeArea.rect.size / 2 - new Vector2(40, 310);
         limit.y = Mathf.Max(60, limit.y);
         float scale = Mathf.Max(Mathf.Abs(direction.x) / limit.x, Mathf.Abs(direction.y) / limit.y);
-        warning.anchoredPosition = direction / scale;
-        if (warning.anchoredPosition.y < 0 && hint.text.Length > 0)
-            warning.anchoredPosition += Vector2.up * 65;
+        Vector2 position = direction / scale;
+        if (position.y < 0 && hint.text.Length > 0) position.y += 65;
+        warning.anchoredPosition = position;
     }
 
     string ScanHint()
@@ -183,13 +193,12 @@ public class CholesterolRound : MonoBehaviour
 
     public bool Attack(Vector2 point, Vegetable item, out bool outside)
     {
-        outside = false;
-        if (!Playing || !field.Hit(point, item, out bool destroyed, out outside)) return false;
+        if (!field.Hit(point, item, out bool destroyed, out outside)) return false;
         if (item.broccoli) usedBroccoli = true;
         menu.sounds.Play(menu.sounds.hit);
         if (!destroyed) return true;
         score++;
-        UpdateHud();
+        counter.text = $"{score}/{target}";
         if (score == target) Finish();
         else if (score % field.count == 0) field.NextWave();
         return true;
